@@ -16,6 +16,9 @@ plugins/argus/
     SKILL.md
     references/
     scripts/install.sh
+    scripts/campaign.py
+    scripts/forms.py
+    scripts/dashboard.py
     assets/scaffold/
 ```
 
@@ -24,6 +27,14 @@ plugins/argus/
 Demander à Argus de tester un binaire local, par exemple « Vérifie le refus des périodes inversées sur Android et iOS et remets le rapport PDF ». Argus prépare les cas métier, exécute les flows Maestro sur chaque appareil et rapproche le plan des résultats observés. Un produit mixte peut réunir les résultats Playwright, Maestro et les contrôles exploratoires dans le même PDF.
 
 [Guide Maestro](plugins/argus/skills/argus/references/mobile.md) · [Génération du PDF](plugins/argus/skills/argus/references/pdf.md)
+
+## Campagne suivie et tableau de bord local
+
+Demander par exemple « Explore l’application de recette, montre-moi ton plan, puis teste les formulaires ». Argus explore sans rien modifier, présente son plan avant d’exécuter, puis tient à jour un tableau de bord local : progression, couverture par fonction et par rôle, un lien stable par cas, la vidéo de chaque test exécuté, les captures de chaque problème, les tentatives et les durées. Six états sont distingués (prévu, en cours, réussi, échoué, bloqué, non exécuté) et un succès sans vidéo lisible n’est jamais affiché en vert. Le dossier de campagne reste sur la machine, ignoré par Git.
+
+[Parcours de campagne](plugins/argus/skills/argus/references/campaign.md)
+
+Le tableau de bord embarque la police JetBrains Mono, distribuée sous licence SIL Open Font License 1.1 (`plugins/argus/skills/argus/assets/dashboard/JetBrainsMono-OFL.txt`).
 
 ## Install Locally
 
