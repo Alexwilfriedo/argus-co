@@ -139,6 +139,7 @@ class ResultTest(CampaignCase):
         self.assertEqual(case["raw"], "pass")
         self.assertIn("non prouvé", case["reason"])
         self.assertIn("Vidéo absente", case["media_missing"][0])
+        self.assertEqual(self.case("F-02@web")["media_missing"], ["Vidéo absente ou illisible (vide.webm)"])
 
     def test_failure_stays_failed_and_names_missing_proof(self):
         self.plan(scenario("F-01", targets=["web"], severity="critical"))

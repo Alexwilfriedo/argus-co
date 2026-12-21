@@ -220,13 +220,13 @@ def attempt_view(base, number, event):
     missing = []
     video_ok = media_ok(base, event.get("video"), VIDEO)
     if event["status"] in {"pass", "fail"} and not video_ok:
-        missing.append("Vidéo absente ou illisible" + (f" ({event['video_source']})" if event.get("video_source") else ""))
+        missing.append("Vidéo absente ou illisible" + (f" ({Path(event['video_source']).name})" if event.get("video_source") else ""))
     shots = []
     for shot in event.get("shots", []):
         ok = media_ok(base, shot.get("path"), IMAGE)
         shots.append({**shot, "ok": ok})
         if not ok:
-            missing.append(f"Capture absente ou illisible ({shot.get('label') or shot.get('source', '')})")
+            missing.append(f"Capture absente ou illisible ({shot.get('label') or Path(shot.get('source', '')).name})")
     return {"n": number, "status": event["status"], "label": RAW[event["status"]], "ended": event["at"],
             "started": event.get("started", ""), "duration_ms": event.get("duration_ms"),
             "observed": event.get("observed", ""), "reason": event.get("reason", ""),
