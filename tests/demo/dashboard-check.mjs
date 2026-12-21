@@ -57,6 +57,41 @@ async function media(page) {
     return { videos, images: images.map((image) => image.naturalWidth) };
   });
 }
+/** How far a page spills past the window, and the words a too narrow column cuts in two (commands and code apart). */
+function fit() {
+  const wide = Math.max(document.documentElement.scrollWidth, document.body.scrollWidth);
+  const cut = [];
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const host = node.parentElement;
+    if (!host || host.closest('.cmd, pre, script, style, svg') || !host.getClientRects().length) continue;
+    for (const word of node.data.matchAll(/[\p{L}\p{N}]{2,}/gu)) {
+      const range = document.createRange();
+      range.setStart(node, word.index);
+      range.setEnd(node, word.index + word[0].length);
+      const lines = new Set([...range.getClientRects()].filter((box) => box.width > 0).map((box) => Math.round(box.top)));
+      if (lines.size > 1) cut.push(word[0]);
+    }
+  }
+  return { overflow: Math.max(0, wide - window.innerWidth), cut };
+}
+const WIDTHS = [390, 639, 640, 768, 900, 1024, 1100, 1440];
+/** Every width a reader may have, phone to desktop: nothing to scroll sideways, no word cut. */
+async function widths(urls) {
+  const result = { checked: 0, problems: [] };
+  for (const url of urls) {
+    const page = await open(url);
+    for (const width of WIDTHS) {
+      await page.setViewportSize({ width, height: 900 });
+      const found = await page.evaluate(fit);
+      result.checked += 1;
+      if (found.overflow) result.problems.push(`${path.basename(url)} ${width} px : dépasse de ${found.overflow} px`);
+      if (found.cut.length) result.problems.push(`${path.basename(url)} ${width} px : ${found.cut.length} mot(s) coupé(s), dont ${found.cut[0]}`);
+    }
+    await page.close();
+  }
+  return result;
+}
 /** What the reader sees first: which screen, its headline, its buttons, and whether the font really loaded. */
 const screen = (page) => page.evaluate(async () => {
   await document.fonts.ready;
@@ -131,6 +166,7 @@ if (option('--watch')) {
     }
     await page.close();
   }
+  report.fit = await widths([index, new URL('plan.html', index).href, ...[...new Set(cases)].slice(0, 1)]);
   if (!local) {
     const video = await board.evaluate(() => window.ARGUS_DATA.cases.flatMap((item) => item.attempts.map((attempt) => attempt.video)).find(Boolean));
     if (video) {
