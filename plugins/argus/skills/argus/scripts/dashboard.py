@@ -22,6 +22,8 @@ POLICY = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'sel
           "base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 EXECUTED = {"pass", "fail"}
 SILENT_AFTER_S = 120
+# The Playwright of the project, started without npx when it is installed there; npx otherwise, as before.
+PLAYWRIGHT = "$(command -v node_modules/.bin/playwright || echo npx playwright)"
 
 
 def known(value):
@@ -74,7 +76,7 @@ def matrix(state):
 
 def launch(base, cases=None):
     """The command that runs the executable cases, all of them or the given ones; nothing when none can run."""
-    folder = f"ARGUS_CAMPAIGN={shlex.quote(str(Path(base).resolve()))} npx playwright test tests/campaign.spec.ts"
+    folder = f"ARGUS_CAMPAIGN={shlex.quote(str(Path(base).resolve()))} {PLAYWRIGHT} test tests/campaign.spec.ts"
     if cases is None:
         return folder
     ids = sorted({case["scenario"] for case in cases if case["runnable"]})

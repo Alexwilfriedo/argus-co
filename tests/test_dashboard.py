@@ -2,6 +2,8 @@
 import http.client
 import importlib.util
 import json
+import shutil
+import subprocess
 import threading
 
 from test_campaign import PNG, WEBM, CampaignCase, campaign, scenario
@@ -61,7 +63,7 @@ class ViewTest(CampaignCase):
         campaign.add_scenarios(self.base, [scenario("F.02", targets=["web"], run=RUN), scenario("M-01", targets=["web"])], reason="Vu après")
         ready = self.view()["commands"]
         self.assertEqual([name for name, text in ready.items() if text], ["launch"])
-        self.assertTrue(ready["launch"].startswith(f"ARGUS_CAMPAIGN={self.base.resolve()} npx playwright test"), ready["launch"])
+        self.assertEqual(ready["launch"], f"ARGUS_CAMPAIGN={self.base.resolve()} {dashboard.PLAYWRIGHT} test tests/campaign.spec.ts")
         campaign.record_result(self.base, "F.02@web", "fail")
         campaign.record_result(self.base, "M-01@web", "fail")
         self.assertTrue(self.view()["commands"]["retry"].endswith(r"-g '\[F\.02\]'"), self.view()["commands"]["retry"])
@@ -72,6 +74,24 @@ class ViewTest(CampaignCase):
         campaign.close(self.base)
         closed = self.view()
         self.assertFalse(any(closed["commands"].values()) or any(case["command"] for case in closed["cases"]))
+
+    def test_launch_runs_the_local_playwright_without_npx_and_falls_back(self):
+        self.plan(scenario("F-01", targets=["web"], run=RUN))
+        command = self.view()["commands"]["launch"]
+        project, bare, tools = self.root / "projet", self.root / "sans-modules", self.root / "outils"
+        bare.mkdir()
+        for folder, name in ((project / "node_modules" / ".bin", "playwright"), (tools, "npx")):
+            folder.mkdir(parents=True)
+            (folder / name).write_text(f'#!/bin/sh\necho "{name}|$ARGUS_CAMPAIGN|$*"\n')
+            (folder / name).chmod(0o755)
+        shells = [shell for shell in ("sh", "bash", "zsh") if shutil.which(shell)]
+        self.assertTrue(shells)
+        for shell in shells:
+            def said(folder):
+                return subprocess.run([shell, "-c", command], cwd=folder, env={"PATH": f"{tools}:/usr/bin:/bin"},
+                                      capture_output=True, text=True).stdout.strip()
+            self.assertEqual(said(project), f"playwright|{self.base.resolve()}|test tests/campaign.spec.ts", shell)
+            self.assertEqual(said(bare), f"npx|{self.base.resolve()}|playwright test tests/campaign.spec.ts", shell)
 
     def test_folder_with_a_quote_cannot_break_the_copied_command(self):
         other = self.root / "l'essai $(touch x)"

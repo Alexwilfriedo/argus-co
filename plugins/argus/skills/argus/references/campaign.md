@@ -52,8 +52,10 @@ Le gel conserve le plan initial et son empreinte. Une découverte faite ensuite 
 ## 4. Exécuter et suivre
 
 ```bash
-ARGUS_CAMPAIGN="$C" npx playwright test tests/campaign.spec.ts
+ARGUS_CAMPAIGN="$C" $(command -v node_modules/.bin/playwright || echo npx playwright) test tests/campaign.spec.ts
 ```
+
+Cette forme lance le Playwright installé dans le projet sans passer par `npx`, plus lent au démarrage, et retombe sur `npx playwright` s’il n’y est pas. C’est aussi celle que le tableau de bord propose à copier.
 
 Avant de lancer quoi que ce soit, l’adresse de l’application est contactée (`ARGUS_REACH_TRIES`, 3 essais ; `ARGUS_REACH_TIMEOUT_S`, 10 s). Sans réponse, rien n’est exécuté, aucun résultat n’est écrit et le tableau de bord affiche l’arrêt. Sinon chaque cas, c’est-à-dire un scénario sur une cible, passe par « en cours » puis reçoit son résultat, sa durée, sa vidéo et ses captures, copiées dans le dossier de campagne. Une relance s’ajoute aux tentatives précédentes : le premier échec reste visible et un succès qui suit un échec est dit instable.
 
