@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import xml.etree.ElementTree as ET
 
@@ -24,16 +25,15 @@ def add(results, name, status):
     results[name] = status
 
 
-def mobile_results(folder):
+def mobile_results(folder, data):
     cases = {}
     issues = []
     code = (folder / "exit-code.txt").read_text().strip()
     if code != "0":
         issues.append(f"Maestro a terminé avec le code {code}.")
-    junit = folder / "junit.xml"
-    if not junit.exists():
+    if data is None:
         return cases, [*issues, "Rapport JUnit manquant."]
-    root = ET.parse(junit).getroot()
+    root = ET.fromstring(data)
     if root.tag not in {"testsuite", "testsuites"}:
         raise ValueError("Format JUnit inconnu")
     suite_error = False
@@ -57,8 +57,8 @@ def mobile_results(folder):
     return cases, issues
 
 
-def web_results(path, build):
-    report = json.loads(path.read_text())
+def web_results(data, build):
+    report = json.loads(data.decode("utf-8"))
     cases = {}
     issues = ["Playwright a signalé une erreur globale."] if report.get("errors") else []
 
@@ -89,10 +89,11 @@ def web_results(path, build):
 
 
 def local_evidence(base, reference):
+    """`base` is the campaign folder, already resolved by `build_html`."""
     if not isinstance(reference, str) or not reference.strip():
         return False
     path = (base / reference).resolve()
-    return base.resolve() in path.parents and path.is_file() and path.stat().st_size > 0
+    return base in path.parents and path.is_file() and path.stat().st_size > 0
 
 
 def read_runs(kind, source, base, build, target, used):
@@ -122,13 +123,16 @@ def read_runs(kind, source, base, build, target, used):
                 if recorded.exists() and recorded.read_text().strip() != build:
                     issues.append(f"{ref} · Le build consigné par Maestro diffère du manifeste.")
                     continue
-                current, warnings = mobile_results(folder)
+                # One read per piece: the bytes that are parsed are the bytes that are fingerprinted.
+                data = artifact.read_bytes() if artifact.exists() else None
+                current, warnings = mobile_results(folder, data)
             else:
-                current, warnings = web_results(folder, build)
+                data = artifact.read_bytes()
+                current, warnings = web_results(data, build)
             issues.extend(warnings)
             if not current:
                 continue
-            fingerprint = (kind, hashlib.sha256(artifact.read_bytes()).digest())
+            fingerprint = (kind, hashlib.sha256(data).digest())
             if fingerprint in used:
                 issues.append(f"{ref} · Résultat déjà utilisé dans cette campagne.")
                 continue
@@ -181,7 +185,7 @@ def h(value):
 
 def screenshot(base, relative):
     path = (base / relative).resolve()
-    if base.resolve() not in path.parents or path.suffix.lower() != ".png":
+    if base not in path.parents or path.suffix.lower() != ".png":
         raise ValueError("Choisir une capture PNG dans le dossier de la campagne.")
     data = path.read_bytes()
     if not data.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -191,6 +195,7 @@ def screenshot(base, relative):
 
 
 def build_html(campaign, base):
+    base = base.resolve()
     totals = Counter()
     sections = []
     planned = reached = 0
@@ -260,12 +265,33 @@ def build_html(campaign, base):
 {''.join(sections)}<footer>Argus · Document généré le {generated}</footer></body></html>"""
 
 
+def playwright_shell():
+    """The newest headless shell that Playwright has finished installing here, or None. It prints the same PDF faster."""
+    chosen = os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")
+    cache = Path(chosen) if chosen not in {"", "0"} else Path.home() / (
+        "Library/Caches/ms-playwright" if sys.platform == "darwin" else ".cache/ms-playwright")
+    found = []
+    for folder in cache.glob("chromium_headless_shell-*"):
+        revision = folder.name.rsplit("-", 1)[1]
+        binaries = [path for name in ("chrome-headless-shell", "headless_shell") for path in folder.glob(f"*/{name}")]
+        if revision.isdigit() and (folder / "INSTALLATION_COMPLETE").exists() and binaries and os.access(binaries[0], os.X_OK):
+            found.append((int(revision), binaries[0]))
+    return str(max(found)[1]) if found else None
+
+
+def browsers():
+    """Browsers to try, in order. An explicit ARGUS_CHROME is the only candidate: it is never replaced."""
+    explicit = os.environ.get("ARGUS_CHROME")
+    if explicit:
+        return [explicit]
+    system = next((path for name in ("google-chrome", "chromium", "chromium-browser", "chrome") if (path := shutil.which(name))),
+                  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    return [path for path in (playwright_shell(), system) if path and Path(path).is_file()]
+
+
 def export(html, output):
-    chrome = os.environ.get("ARGUS_CHROME") or next((path for name in
-        ("google-chrome", "chromium", "chromium-browser", "chrome") if (path := shutil.which(name))), None)
-    if not chrome:
-        chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
-    if not Path(chrome).is_file():
+    candidates = browsers()
+    if not candidates or not Path(candidates[0]).is_file():
         raise ValueError("Définir ARGUS_CHROME avec le chemin de Chrome ou Chromium.")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as temp:
@@ -273,11 +299,22 @@ def export(html, output):
         page = work / "report.html"
         page.write_text(html, encoding="utf-8")
         pdf = work / "report.pdf"
-        subprocess.run([chrome, "--headless", "--disable-gpu", "--disable-background-networking",
-                        "--no-pdf-header-footer", f"--user-data-dir={work / 'profile'}",
-                        f"--print-to-pdf={pdf}", page.as_uri()], check=True, timeout=90)
-        if not pdf.is_file() or not pdf.read_bytes().startswith(b"%PDF-"):
-            raise ValueError("Le navigateur n’a pas produit de PDF.")
+        for rank, chrome in enumerate(candidates, 1):
+            done = None
+            try:
+                done = subprocess.run([chrome, "--headless", "--disable-gpu", "--disable-background-networking",
+                                       "--no-pdf-header-footer", f"--user-data-dir={work / f'profile-{rank}'}",
+                                       f"--print-to-pdf={pdf}", page.as_uri()], check=True, timeout=90, capture_output=True)
+                if not pdf.is_file() or not pdf.read_bytes().startswith(b"%PDF-"):
+                    raise ValueError("Le navigateur n’a pas produit de PDF.")
+                break
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                # A browser is quiet when it succeeds; what it said is shown when it fails, before the next one is tried.
+                source = error if isinstance(error, subprocess.SubprocessError) else done
+                said = b"".join(part for part in (getattr(source, "stdout", None), getattr(source, "stderr", None)) if part)
+                sys.stderr.write(said.decode("utf-8", "replace"))
+                if rank == len(candidates):
+                    raise
         pdf.replace(output)
 
 

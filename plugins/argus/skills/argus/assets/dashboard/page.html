@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="{{policy}}">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<title>{{title}} · Argus</title>
+<link rel="stylesheet" href="{{root}}/dashboard.css">
+</head>
+<body data-view="{{view}}" data-case="{{case}}" data-root="{{root}}">
+<a class="skip" href="#contenu">Aller au contenu</a>
+<header class="top"><div class="wrap" id="entete"></div></header>
+<main id="contenu" tabindex="-1">
+<noscript>Ce tableau de bord s’affiche avec JavaScript, exécuté sur ce poste. Sans lui, la commande « campaign.py plan » donne le plan en texte.</noscript>
+</main>
+<footer class="wrap pied" id="pied"></footer>
+<script src="{{root}}/data.js"></script>
+<script src="{{root}}/dashboard.js"></script>
+</body>
+</html>

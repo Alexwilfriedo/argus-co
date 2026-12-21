@@ -40,6 +40,8 @@ const activeProjects = argus.browsers.map((key) => {
 export default defineConfig({
   testDir: './tests',
   metadata: { argusBuild: process.env.ARGUS_BUILD ?? '' },
+  // En campagne : si l'application ne répond pas, rien n'est exécuté et aucun résultat n'est écrit.
+  globalSetup: process.env.ARGUS_CAMPAIGN ? './scripts/argus-campaign-preflight.mjs' : undefined,
   fullyParallel: true,
   // Interdit un test.only oublié en CI (échoue au lieu de tout filtrer).
   forbidOnly: IS_CI,
@@ -57,6 +59,8 @@ export default defineConfig({
     ['html', { open: 'never', outputFolder: 'playwright-report' }],
     ['json', { outputFile: 'test-results/results.json' }],
     ['junit', { outputFile: 'test-results/junit.xml' }],
+    // Campagne Argus (ARGUS_CAMPAIGN=<dossier>) : résultats, vidéos et captures rattachés au plan, en direct.
+    ...(process.env.ARGUS_CAMPAIGN ? [['./scripts/argus-campaign-reporter.mjs'] as [string]] : []),
   ],
 
   expect: {
@@ -77,7 +81,8 @@ export default defineConfig({
     colorScheme: 'light',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    // En campagne, chaque cas exécuté garde sa vidéo, réussi compris (ARGUS_VIDEO pour forcer un autre mode).
+    video: (process.env.ARGUS_VIDEO ?? (process.env.ARGUS_CAMPAIGN ? 'on' : 'retain-on-failure')) as 'on' | 'off' | 'retain-on-failure',
     testIdAttribute: 'data-testid',
   },
 
