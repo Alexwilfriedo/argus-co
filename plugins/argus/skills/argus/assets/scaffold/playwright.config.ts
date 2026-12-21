@@ -40,6 +40,8 @@ const activeProjects = argus.browsers.map((key) => {
 export default defineConfig({
   testDir: './tests',
   metadata: { argusBuild: process.env.ARGUS_BUILD ?? '' },
+  // En campagne : si l'application ne répond pas, rien n'est exécuté et aucun résultat n'est écrit.
+  globalSetup: process.env.ARGUS_CAMPAIGN ? './scripts/argus-campaign-preflight.mjs' : undefined,
   fullyParallel: true,
   // Interdit un test.only oublié en CI (échoue au lieu de tout filtrer).
   forbidOnly: IS_CI,

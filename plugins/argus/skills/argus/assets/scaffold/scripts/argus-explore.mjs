@@ -8,9 +8,11 @@
  *
  *   node scripts/argus-explore.mjs --base http://127.0.0.1:3000 --out inventaire.json \
  *     [--role gestionnaire=playwright/.auth/gestionnaire.json] [--start /chemin] [--max-pages 40] [--depth 3]
+ *     [--campaign DOSSIER]  le tableau de bord de la campagne suit alors l'exploration, ou son arrêt
  */
 import { writeFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
+import { note, reach } from './argus-campaign-preflight.mjs';
 
 const args = { role: [], start: [] };
 for (let i = 2; i < process.argv.length; i += 2) {
@@ -19,7 +21,7 @@ for (let i = 2; i < process.argv.length; i += 2) {
   else args[key] = process.argv[i + 1];
 }
 if (!args.base || !args.out) {
-  console.error('Usage : argus-explore.mjs --base URL --out FICHIER [--role NOM=ETAT.json] [--start CHEMIN] [--max-pages N] [--depth N]');
+  console.error('Usage : argus-explore.mjs --base URL --out FICHIER [--role NOM=ETAT.json] [--start CHEMIN] [--max-pages N] [--depth N] [--campaign DOSSIER]');
   process.exit(2);
 }
 const origin = new URL(args.base).origin;
@@ -130,6 +132,21 @@ async function dependencies(page, url, form) {
 const inventory = { base_url: origin, explored_at: new Date().toISOString(), roles: roles.map(([name]) => name),
   screens: [], journeys: [], rules: [], gaps: [], hypotheses: [] };
 const screens = new Map();
+const started = new Date().toISOString();
+/** Ce que l'exploration a trouvé jusqu'ici, pour qui regarde le tableau de bord. */
+const progress = (status, more = {}) => note(args.campaign, { kind: 'exploration', status, base_url: origin, started_at: started,
+  screens: screens.size, forms: [...screens.values()].reduce((n, screen) => n + screen.forms.length, 0),
+  roles: [...new Set([...screens.values()].flatMap((screen) => screen.roles))], ...more });
+const silent = await reach(origin);
+if (silent) {
+  progress('failed', { error: silent });
+  console.error(`[argus] ${origin} ne répond pas après ${silent.tries} essai(s) de ${silent.timeout_s} s : rien n'est exploré.`);
+  process.exit(1);
+}
+progress('running', { current: 'ouverture du navigateur' });
+for (const signal of ['SIGINT', 'SIGTERM']) {
+  process.once(signal, () => { progress('failed', { error: { url: origin, at: new Date().toISOString(), detail: 'exploration interrompue' } }); process.exit(130); });
+}
 const browser = await chromium.launch();
 try {
   for (const [role, storageState] of roles) {
@@ -155,6 +172,7 @@ try {
         continue;
       }
       visited += 1;
+      progress('running', { current: `écran ${key} (${role})` });
       const response = await page.goto(url, { waitUntil: 'domcontentloaded' }).catch(() => null);
       const status = response?.status() ?? 0;
       const landed = template(new URL(page.url()).pathname);
@@ -172,6 +190,7 @@ try {
           actions: [], forms };
         screens.set(landed, screen);
         for (const form of forms) {
+          progress('running', { current: `formulaire « ${form.id} »` });
           form.dependencies = await dependencies(page, page.url(), form);
           for (const field of form.fields) {
             const limits = ['required', 'min', 'max', 'step', 'minlength', 'maxlength', 'pattern']
@@ -211,5 +230,6 @@ inventory.screens = [...screens.values()];
 inventory.journeys = inventory.journeys.filter((j, i, all) => all.findIndex((o) => o.from === j.from && o.to === j.to && o.role === j.role) === i);
 inventory.hypotheses.push("L'inventaire décrit ce qui a été observé dans le budget donné : il ne prouve pas l'absence d'autres écrans, états ou règles.");
 writeFileSync(args.out, `${JSON.stringify(inventory, null, 2)}\n`, 'utf8');
+progress('done');
 const formCount = inventory.screens.reduce((n, s) => n + s.forms.length, 0);
 console.log(`[argus] inventaire : ${inventory.screens.length} écran(s), ${formCount} formulaire(s), ${inventory.gaps.length} lacune(s) → ${args.out}`);

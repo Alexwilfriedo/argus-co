@@ -10,10 +10,12 @@ import signal
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import unittest
 
 from test_campaign import campaign
+from test_dashboard import dashboard
 from test_forms import forms
 from test_report import SKILL
 
@@ -66,6 +68,25 @@ class EndToEndTest(unittest.TestCase):
     def play(self, base, folder, *options, **env):
         return self.node(base, "node_modules/@playwright/test/cli.js", "test", "tests/campaign.spec.ts", *options,
                          ARGUS_CAMPAIGN=str(folder), **env)
+
+    def read(self, url, *options, wait=True):
+        """What a reader gets from the dashboard in a real browser: links, played videos, decoded captures, requests."""
+        browser = subprocess.Popen(["node", str(DEMO / "dashboard-check.mjs"), url, *options], cwd=self.project,
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(browser.stdout.close)
+        self.addCleanup(browser.kill)
+        if not wait:
+            return browser
+        report = json.loads(browser.communicate(timeout=300)[0])
+        self.assertEqual((report["external"], report["console"], report["broken"]), ([], [], []))
+        return report
+
+    def board(self, folder):
+        server = dashboard.serve(folder)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f"http://127.0.0.1:{server.server_address[1]}/dashboard/index.html"
 
     def open_campaign(self, name, base, enrich, extra):
         """Explore, derive the form scenarios, add the documented rules and freeze the plan."""
@@ -158,6 +179,26 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual((added["status"], bool(added["late"]), closed["campaign"]["late"]), ("passed", True, 1))
         manifest = json.loads(campaign.pdf_manifest(folder).read_text())
         self.assertEqual(len(manifest["targets"][0]["planned"]), closed["campaign"]["initial"])
+        # Relecture à la fin, depuis les fichiers et réseau coupé : chaque vidéo se lit, l'échec montre sa capture.
+        report = self.read(dashboard.build(folder)[0].as_uri())
+        pages = {case["slug"]: case for case in report["cases"]}
+        self.assertEqual((report["stage"], report["font"], report["rows"], report["failedRows"], len(pages)),
+                         ("campaign", True, closed["totals"]["cases"], 1, closed["totals"]["cases"]))
+        self.assertIn("1 échoué.", report["h1"])
+        self.assertEqual((report["towers"], report["scenarios"]), (2, len(pages)))
+        for case in closed["cases"]:
+            page, last = pages[case["slug"]], case["attempts"][-1]
+            self.assertEqual(len(page["videos"]), int(last["video_ok"]), case["id"])
+            self.assertTrue(all(video["played"] and video["width"] > 0 and not video["error"] for video in page["videos"]), case["id"])
+        double = pages["FRM-INSCRIPTION-DOUBLE--web"]
+        self.assertTrue(double["images"] and min(double["images"]) > 0 and double["seek"] > 0)
+        self.assertIn("instable", pages["FRM-INSCRIPTION-MODIFICATION-EMAIL--web"]["text"])
+        self.assertEqual(pages["GES-STATS--web"]["noMedia"], 1)
+        self.assertIn("Aucune preuve attendue", pages["GES-STATS--web"]["text"])
+        self.assertIn("après le gel", pages["REG-PARTICIPANTS-13--web"]["text"])
+        # Téléphone sous 640 px : la preuve passe avant les étapes, sans débordement ; à 640 px, l'écran large revient.
+        narrow, wide = {"nav": "none", "proofFirst": True, "overflow": False}, {"nav": "flex", "proofFirst": False, "overflow": False}
+        self.assertEqual(report["phone"], {"390": narrow, "639": narrow, "640": wide})
 
     def test_atelier_without_defect_has_no_failure(self):
         base, _, folder, _ = self.atelier("atelier-corrige", "")
@@ -177,6 +218,11 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(len(unproven), 2)
         self.assertTrue(all(case["status"] == "blocked" and case["raw"] == "pass" for case in unproven))
         self.assertEqual(state["totals"]["passed"], 0)
+        pages = {case["slug"]: case for case in self.read(dashboard.build(folder)[0].as_uri())["cases"]}
+        for case in unproven:
+            page = pages[case["slug"]]
+            self.assertEqual((page["noMedia"], page["videos"], "bloqué" in page["status"]), (1, [], True))
+            self.assertIn("Pas de vidéo pour cette tentative", page["text"])
         runner = self.play(base, folder, "--workers=1", "-g", "BORNE|LONGUEUR", wait=False)
         journal = folder / "events.jsonl"
         while journal.read_text().count('"start"') < 4:
@@ -188,6 +234,107 @@ class EndToEndTest(unittest.TestCase):
         interrupted = [case for case in state["cases"] if "interrompue" in case["reason"]]
         self.assertEqual(len(interrupted), 1)
         self.assertEqual((interrupted[0]["status"], state["totals"]["running"], state["totals"]["planned"]), ("blocked", 0, 0))
+
+    def test_dashboard_is_readable_before_during_and_after_a_real_run(self):
+        base, _ = self.serve("atelier.mjs")
+        folder, _ = self.open_campaign("atelier-direct", base, lambda found: found["inscription"].update(
+            feature="Inscription", oracles={"reread": "/inscriptions", "marker": "nom"}) or found["connexion"].update(skip="hors périmètre"), [])
+        url = self.board(folder)
+        # Avant toute exécution : le plan est consultable, rien n'est vert.
+        before = self.read(url)
+        cases = campaign.load_state(folder)["totals"]["cases"]
+        self.assertEqual((before["stage"], before["scenarios"], len(before["cases"])), ("plan", cases, cases))
+        self.assertIn("Voici ce qu’il propose de tester.", before["h1"])
+        self.assertIn(f"Il propose {cases} cas. Rien n’a encore tourné.", before["text"])
+        self.assertIn("Zone inaccessible pour le rôle anonyme", before["text"])
+        self.assertEqual(before["buttons"], ["Copier la commande de lancement"])
+        self.assertTrue(all("prévu" in page["status"] and not page["videos"] and "Pas encore de tentative" in page["text"]
+                            for page in before["cases"]))
+        self.play(base, folder, "-g", r"INSCRIPTION-VALIDE\]")
+        # Pendant une exécution réelle : la page ouverte suit le journal sans rechargement, la vidéo ouverte continue.
+        stop = self.root / "stop"
+        watcher = self.read(url, "--watch", str(stop), "--case", "FRM-INSCRIPTION-VALIDE--web", wait=False)
+        self.assertEqual(watcher.stdout.readline().strip(), "ready")
+        self.play(base, folder, "--workers=1", "-g", "BORNE|LONGUEUR")
+        stop.touch()
+        report = json.loads(watcher.communicate(timeout=120)[0])
+        live, state = report["live"], campaign.load_state(folder)
+        self.assertEqual((report["external"], report["console"]), ([], []))
+        self.assertTrue(live["running"] and live["progress"] and live["revisions"] >= 3, live)
+        self.assertEqual(live["passed"], sorted(set(live["passed"])))
+        self.assertGreaterEqual(len(live["passed"]), 3)
+        self.assertEqual((live["shown"]["kept"], live["shown"]["passed"]), (True, state["totals"]["passed"]))
+        self.assertTrue(live["video"]["kept"] and not live["video"]["paused"], live["video"])
+        self.assertGreater(state["totals"]["planned"], 0)
+        # À la fin : ce qui n'a pas été lancé est dit non exécuté, sans preuve attendue.
+        campaign.close(folder)
+        after = self.read(url)
+        closed = campaign.load_state(folder)
+        self.assertEqual(sum("non exécuté" in page["status"] for page in after["cases"]), closed["totals"]["not_run"])
+        self.assertEqual(sum(bool(page["videos"]) and all(v["played"] for v in page["videos"]) for page in after["cases"]), closed["totals"]["passed"])
+        self.assertEqual(after["range"]["status"], 206)
+
+    def test_states_before_any_result_are_told_as_they_are(self):
+        folder = self.keep / "etats"
+        shutil.rmtree(folder, True)
+        campaign.init(folder, "Démonstration états", "etats", "local", "Application factice, données synthétiques",
+                      [{"id": "web", "label": "Web Chrome", "project": "Desktop Chrome"}])
+        url, quick = self.board(folder), {"ARGUS_REACH_TRIES": "2", "ARGUS_REACH_TIMEOUT_S": "1"}
+        empty = self.read(url)
+        self.assertEqual((empty["stage"], empty["h1"], empty["nav"], empty["buttons"]),
+                         ("empty", "Aucune campagne pour l’instant.", [], ["Copier la commande d’exploration"]))
+        # Application muette : rien n'est exploré, et l'écran le dit.
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            dead = f"http://127.0.0.1:{probe.getsockname()[1]}"
+        inventory = self.root / "etats.json"
+        self.assertEqual(self.node(dead, "scripts/argus-explore.mjs", "--base", dead, "--out", str(inventory), "--campaign", str(folder), **quick), 1)
+        silent = self.read(url)
+        self.assertEqual((inventory.exists(), silent["stage"], silent["h1"]), (False, "error", "L’application ne répond pas."))
+        self.assertIn(f"{dead} n’a pas répondu après 2 essais de 1 s", silent["text"])
+        self.assertIn("Copier la commande de relance", silent["buttons"])
+        # Exploration réelle : son avancement est suivi, puis l'écran d'exploration le montre.
+        base, server = self.serve("atelier.mjs")
+        explorer = self.node(base, "scripts/argus-explore.mjs", "--base", base, "--out", str(inventory), "--campaign", str(folder), wait=False)
+        seen = []
+        while explorer.poll() is None:
+            try:
+                seen.append(json.loads((folder / "activity.json").read_text()))
+            except (OSError, ValueError):
+                pass
+            time.sleep(0.02)
+        found, final = json.loads(inventory.read_text()), json.loads((folder / "activity.json").read_text())
+        running = [note for note in seen if note["status"] == "running" and note["base_url"] == base]
+        self.assertTrue(running and max(note["screens"] for note in running) >= 2, seen[-3:])
+        steps = {str(note.get("current", "")).split(" ")[0] for note in running}
+        self.assertLessEqual({"écran", "formulaire"}, steps)
+        self.assertEqual((final["status"], final["screens"]), ("done", len(found["screens"])))
+        campaign.write_json(folder / "activity.json", {**running[-1], "updated_at": campaign.now()})
+        exploring = self.read(url)
+        self.assertEqual((exploring["stage"], exploring["h1"], exploring["nav"]), ("exploring", "Argus explore l’application.", []))
+        self.assertIn(f"{running[-1]['screens']} écrans visités", exploring["text"])
+        # Plan figé, application arrêtée au lancement : rien n'est exécuté, aucun résultat n'est écrit.
+        campaign.write_json(folder / "activity.json", final)
+        forms_found = {form["id"]: form for screen in found["screens"] for form in screen["forms"]}
+        forms_found["inscription"].update(feature="Inscription", oracles={"reread": "/inscriptions", "marker": "nom"})
+        forms_found["connexion"]["skip"] = "hors périmètre"
+        campaign.write_json(folder / "inventory.json", found)
+        campaign.add_scenarios(folder, forms.derive(found, ["web"])[0])
+        campaign.freeze(folder)
+        server.terminate()
+        server.wait()
+        self.assertNotEqual(self.play(base, folder, **quick), 0)
+        halted = self.read(url)
+        self.assertEqual((campaign.read_events(folder)[0], halted["stage"], halted["h1"]), ([], "error", "L’application ne répond pas."))
+        self.assertIn("Argus n’a rien exécuté : aucun résultat de cette campagne n’est faussé.", halted["text"])
+        # Application revenue : la relance s'exécute et l'arrêt ne tient plus.
+        back = subprocess.Popen(["node", str(DEMO / "atelier.mjs")], stdout=subprocess.DEVNULL, env={**os.environ, "PORT": base.rsplit(":", 1)[1]})
+        self.addCleanup(back.wait)
+        self.addCleanup(back.terminate)
+        time.sleep(0.5)
+        self.play(base, folder, "-g", r"INSCRIPTION-VALIDE\]")
+        again = dashboard.view(folder)
+        self.assertEqual((again["stage"], again["halt"], again["totals"]["passed"]), ("campaign", None, 1))
 
     def test_loans_refused_with_http_200_and_period_rule(self):
         base, _ = self.serve("prets.mjs")
