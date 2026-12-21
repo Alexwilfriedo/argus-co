@@ -173,6 +173,8 @@ class EndToEndTest(unittest.TestCase):
             step("Constater le refus", expect="refused")], feature="Inscription", role="anonyme")
         campaign.add_scenarios(folder, [late], reason="Borne vue pendant le cas COND-PROFIL-ASSOCIATION", origin="FRM-INSCRIPTION-COND-PROFIL-ASSOCIATION@web")
         self.play(base, folder, "-g", "REG-PARTICIPANTS-13")
+        # Campagne encore ouverte avec un échec : l'en-tête porte en plus la commande de relance, et tient à toutes les largeurs.
+        self.assertEqual(self.read(dashboard.build(folder)[0].as_uri())["fit"], {"checked": 24, "problems": []})
         campaign.close(folder)
         closed = campaign.load_state(folder)
         added = next(c for c in closed["cases"] if c["scenario"] == "REG-PARTICIPANTS-13")
@@ -196,8 +198,10 @@ class EndToEndTest(unittest.TestCase):
         self.assertEqual(pages["GES-STATS--web"]["noMedia"], 1)
         self.assertIn("Aucune preuve attendue", pages["GES-STATS--web"]["text"])
         self.assertIn("après le gel", pages["REG-PARTICIPANTS-13--web"]["text"])
-        # Téléphone sous 640 px : la preuve passe avant les étapes, sans débordement ; à 640 px, l'écran large revient.
-        narrow, wide = {"nav": "none", "proofFirst": True, "overflow": False}, {"nav": "flex", "proofFirst": False, "overflow": False}
+        # Du téléphone à l'ordinateur (campagne, plan, cas, 8 largeurs) : rien ne dépasse de la fenêtre, aucun mot n'est coupé.
+        self.assertEqual(report["fit"], {"checked": 24, "problems": []})
+        # La navigation ne se replie que strictement sous 640 px ; la preuve passe avant les étapes tant que l'écran est étroit.
+        narrow, wide = {"nav": "none", "proofFirst": True, "overflow": False}, {"nav": "flex", "proofFirst": True, "overflow": False}
         self.assertEqual(report["phone"], {"390": narrow, "639": narrow, "640": wide})
 
     def test_atelier_without_defect_has_no_failure(self):
